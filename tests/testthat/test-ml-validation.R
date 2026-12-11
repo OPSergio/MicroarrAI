@@ -92,6 +92,23 @@ test_that("small samples are steered to nested CV", {
   expect_equal(recommend_validation(table(c(rep("a", 12), rep("b", 12))), 20)$mode, "nested")
 })
 
+test_that("clinical columns become numeric predictors, categories as 0/1 indicators", {
+  db <- data.frame(id = c("a", "b", "c", "d"), Age = c(3, 5, NA, 9), Sex = c("F", "M", "M", NA),
+                   Site = "X", Score = c(1, 1, 1, 1))
+  e <- encode_clinical(db, c("Age", "Sex", "Site", "Score"))
+  expect_equal(names(e), c("id", "Age", "Sex_M"))          # constant Site and Score dropped
+  expect_equal(e$Sex_M, c(0, 1, 1, NA))
+})
+
+test_that("clinical predictors always pass candidate selection", {
+  d <- make_ml_data()
+  d$Age <- rnorm(nrow(d))                                    # unrelated to the target
+  crit <- list(method = "top_n", padj_max = 0.05, auc_min = 0.5, top_n = 5, auc_threshold = 0.7, forced = "Age")
+  ch <- select_candidates(impute_missing(d, "median"), crit)
+  expect_true("Age" %in% ch)
+  expect_equal(length(setdiff(ch, "Age")), 5)
+})
+
 test_that("the recommended split sizes match the split actually made", {
   d <- data.frame(target = factor(rep(c("A", "T"), c(62, 58))), x = rnorm(120))
   s <- split_holdout(d)

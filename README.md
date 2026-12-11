@@ -91,6 +91,13 @@ The tab also shows per-array signal distributions and Q-Q plots.
 
 ---
 
+## Tests
+
+- `tests/testthat/` covers the computations. `test-pipeline.R` runs the whole analysis on the bundled food-allergy example (reading, normalization, QC, differential analysis, ROC, leak-free ML with clinical predictors, consensus, report) and fails as soon as any step stops giving the expected result. Run everything with `Rscript -e 'testthat::test_dir("tests/testthat")'`.
+- `tests/e2e/smoke_app.py` drives the running app in a browser (Playwright) through the same example and checks the interface: refused actions explain themselves, charts are drawn, models are scored, the consensus contains peptides and clinical markers, the 3D options exist, and the PDF and Excel downloads work.
+
+Run both before every release.
+
 ## Installation & Deployment
 
 MicroarrAI ships as **Docker** and **Singularity/Apptainer** images. Both are built on `rocker/shiny-verse:4.4.0` from one dependency list (`dependencies.R`), so workstation and HPC deployments run the same software.

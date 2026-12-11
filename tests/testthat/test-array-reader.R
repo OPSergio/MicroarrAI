@@ -180,6 +180,36 @@ test_that("real .gpr files (if provided) are all readable", {
   }
 })
 
+# ScanArray Express writing .gpr: 23 header lines, four channels of which two
+# (3, 4) were not scanned, GenePix-style flags. These files used to fail.
+scanarray_gpr <- function(path) {
+  hdr <- c("ATF\t1.0", "21\t20", '"Type=GenePix Results 2"', '"Scanner=Model: ScanArray Express"',
+           '"Wavelengths=633 nm\t543 nm"', sprintf('"Note%d=x"', 1:17), '"Creator=ScanArray Express 3.0"')
+  cols <- c("Block", "Column", "Row", "Name", "ID", "X", "Y", "F633 Median", "B633 Median", "F543 Median", "B543 Median",
+            "F3 Median", "B3 Median", "F4 Median", "B4 Median", "Flags")
+  ids <- rep(c("PBS 1X", "p 1 (Ovom)", "p 2 (Ovom)", "p 3 (Ovom)"), each = 4)
+  set.seed(3)
+  rows <- vapply(seq_along(ids), function(i) row(1, i, 1, shQuote(ids[i], "cmd"), shQuote(ids[i], "cmd"), 100 * i, 200,
+                 round(400 + 300 * (ids[i] != "PBS 1X") + rnorm(1, 0, 20)), 350, round(900 + rnorm(1, 0, 30)), 800,
+                 0, 0, 0, 0, if (i %% 5 == 0) -50 else 100), "")
+  write_log(path, crlf(hdr, row(shQuote(cols, "cmd")), rows))
+}
+
+test_that("ScanArray-written .gpr files with unscanned channels are read and processed", {
+  f <- withr::local_tempfile(fileext = ".gpr")
+  scanarray_gpr(f)
+  t <- read_array_table(f)
+  ch <- detect_array_channels(names(t))$channel
+  expect_setequal(ch, c("3", "4", "543", "633"))
+  expect_setequal(silent_array_channels(t), c("3", "4"))
+  active <- setdiff(ch, silent_array_channels(t))
+  out <- process_microarray_batch(c(f, f), "Z-score", negative_controls = "PBS_1X", channels = active)
+  expect_equal(ncol(out) - 1, 2 * 3)                                  # 3 peptides x 2 active channels
+  # leaving an empty channel ticked must say which one and what to do
+  expect_error(process_microarray_batch(f, "Z-score", negative_controls = "PBS_1X", channels = ch),
+               "channel (3|4).*untick it")
+})
+
 test_that("default channel labels follow the laser colour, then the red/green order", {
   source(file.path(repo, "R", "utils", "colors.R"), encoding = "UTF-8")
   expect_equal(default_channel_labels(c("532", "635")), c("IgE", "IgG4"))

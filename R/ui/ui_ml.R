@@ -178,7 +178,9 @@ ui_ml <- function() {
                 tags$small(
                   "Clinical variable for predictions or grouping.",
                   style = "color: #666; font-size: 12px;"
-                )
+                ),
+                # Clinical columns that join the peptides as predictors
+                tags$div(style = "margin-top: 16px;", uiOutput("ml_clinical_selector"))
               )
             ),
             column(9,

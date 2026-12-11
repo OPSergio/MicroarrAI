@@ -2709,10 +2709,39 @@ output$normalization_method_description <- renderUI({
   # Model input: peptides BEFORE imputation plus the target. Imputation,
   # candidate selection and fitting happen in ml_prep() on training rows only
   # (R/server/ml_validation.R), so no test sample leaks into the model.
+  # Clinical columns offered as predictors: every analysed column but the target
+  ml_clinical_choices <- reactive({
+    req(active_database(), active_target_var())
+    setdiff(names(active_database()), c("id", active_target_var()))
+  })
+  # All of them until the user changes the selection (as the models always had)
+  ml_clinical_touched <- reactiveVal(FALSE)
+  observeEvent(input$ml_clinical_predictors, ml_clinical_touched(TRUE), ignoreNULL = FALSE, ignoreInit = TRUE)
+  ml_clinical_vars <- reactive({
+    ch <- ml_clinical_choices()
+    if (!ml_clinical_touched()) ch else intersect(input$ml_clinical_predictors, ch)
+  })
+  output$ml_clinical_selector <- renderUI({
+    ch <- ml_clinical_choices()
+    if (!length(ch)) return(NULL)
+    cur <- isolate(if (ml_clinical_touched()) intersect(input$ml_clinical_predictors, ch) else ch)
+    tagList(
+      selectizeInput("ml_clinical_predictors", tags$span(style = "color:#191c32;font-weight:600;", "Clinical predictors"),
+                     choices = ch, selected = cur, multiple = TRUE, width = "100%",
+                     options = list(plugins = list("remove_button"), placeholder = "Peptides only")),
+      tags$small("Added to the peptide candidates without screening; categories become 0/1 indicators. Imputation and scaling use training samples only.",
+                 style = "color: #666; font-size: 12px; display: block;"))
+  })
+  # Encoded clinical predictor names (e.g. Age, Sex_Male), forced into every candidate set
+  ml_clinical_features <- reactive(setdiff(names(encode_clinical(active_database(), ml_clinical_vars())), "id"))
+
   ml_input <- reactive({
     req(raw_pepdata(), active_database(), active_target_var())
     target <- active_target_var()
+    clin <- encode_clinical(active_database(), ml_clinical_vars())
+    clin <- clin[, setdiff(names(clin), names(raw_pepdata())[-1]), drop = FALSE]   # a peptide name always wins
     d <- dplyr::inner_join(raw_pepdata(), active_database()[, c("id", target)], by = "id") %>%
+      dplyr::inner_join(clin, by = "id") %>%
       dplyr::rename(target = !!rlang::sym(target)) %>%
       dplyr::filter(!is.na(target)) %>%
       as.data.frame() %>%
@@ -2725,10 +2754,11 @@ output$normalization_method_description <- renderUI({
   # Candidate rule chosen in the Peptide Analysis funnel, re-applied on the
   # training rows. Without a funnel selection every peptide is a candidate.
   ml_criteria <- reactive({
-    if (length(selected_biomarkers()) == 0) return(list(method = "all"))
+    forced <- ml_clinical_features()
+    if (length(selected_biomarkers()) == 0) return(list(method = "all", forced = forced))
     list(method = input$ml_selection_method, padj_max = input$results_pval_threshold,
          auc_min = input$results_auc_threshold, top_n = input$ml_top_n,
-         auc_threshold = input$ml_auc_threshold)
+         auc_threshold = input$ml_auc_threshold, forced = forced)
   })
 
   ml_impute_method <- reactive(if (is.null(input$imputation_method)) "knn" else input$imputation_method)
@@ -2742,7 +2772,8 @@ output$normalization_method_description <- renderUI({
     log_step("ML", "Pipeline requested", target = input$ml_target_var,
              supervised = c("C5.0", "RF", "SVM", "XGBoost")[c(isTRUE(input$ml_use_c50), isTRUE(input$ml_use_rf), isTRUE(input$ml_use_svm), isTRUE(input$ml_use_xgboost))],
              unsupervised = c("heatmap", "PCA", "PCoA", "NMDS", "DBSCAN", "PLS-DA")[c(isTRUE(input$ml_use_heatmap), isTRUE(input$ml_use_pca), isTRUE(input$ml_use_pcoa), isTRUE(input$ml_use_nmds), isTRUE(input$ml_use_dbscan), isTRUE(input$ml_use_plsda))],
-             validation = ml_mode(), seed = ml_seed(), candidates_from_peptide_tab = length(selected_biomarkers()))
+             validation = ml_mode(), seed = ml_seed(), candidates_from_peptide_tab = length(selected_biomarkers()),
+             clinical_predictors = ml_clinical_features())
     d <- ml_input()
     # A numeric clinical variable (e.g. a 3-10 score) makes one class per value,
     # many with a single sample: every fold then lacks a class and all models fail.
@@ -2879,8 +2910,10 @@ output$normalization_method_description <- renderUI({
       sprintf("Nested cross-validation: %d outer folds, every one of the %d samples predicted by a model that never saw it.",
               ML_OUTER_FOLDS, nrow(p$data))
     } else {
-      sprintf("Independent test set: %d samples (%d%%, stratified, seed %d), never used for imputation, peptide selection, RFE or tuning. Training: %d samples, %d candidate peptides.",
-              nrow(p$test), round(100 * ML_TEST_PROP), ml_seed(), nrow(p$train), length(p$candidates))
+      n_clin <- length(intersect(p$candidates, ml_clinical_features()))
+      sprintf("Independent test set: %d samples (%d%%, stratified, seed %d), never used for imputation, peptide selection, RFE or tuning. Training: %d samples, %d candidate peptides%s.",
+              nrow(p$test), round(100 * ML_TEST_PROP), ml_seed(), nrow(p$train), length(p$candidates) - n_clin,
+              if (n_clin) sprintf(" + %d clinical predictors", n_clin) else "")
     }
 
     card_container(
@@ -4220,14 +4253,7 @@ output$normalization_method_description <- renderUI({
     vars <- Filter(length, list("C5.0" = get(input$ml_use_c50, variables_c5), "Random Forest" = get(input$ml_use_rf, variables_rf),
                                 "SVM" = get(input$ml_use_svm, variables_importantes_reactive), "XGBoost" = get(input$ml_use_xgboost, variables_xgb)))
     req(length(vars) >= 2)
-    feats <- unique(unlist(vars))
-    hit <- matrix(vapply(vars, function(v) feats %in% v, logical(length(feats))), nrow = length(feats))
-    rank <- matrix(vapply(vars, function(v) match(feats, v), integer(length(feats))), nrow = length(feats))
-    out <- data.frame(peptide = feats, models = rowSums(hit),
-                      which_models = apply(hit, 1, function(h) paste(names(vars)[h], collapse = ", ")),
-                      mean_rank = round(rowMeans(rank, na.rm = TRUE), 1))
-    out <- out[out$models >= 2, ]
-    out[order(-out$models, out$mean_rank), ]
+    consensus_table(vars)
   })
 
   setup_report_server(input, output, session, src = list(

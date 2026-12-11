@@ -73,6 +73,31 @@ peptide_screen <- function(data) {
 }
 
 
+#' Clinical columns as numeric predictors
+#'
+#' Numbers stay as they are; a categorical column becomes one 0/1 indicator per
+#' level after the first (e.g. Sex -> Sex_Male), so every model, the scaling,
+#' the imputation and RFE treat clinical and peptide predictors alike.
+#' Constant columns carry no information and are dropped.
+#'
+#' @param db Clinical table with an `id` column
+#' @param cols Columns to encode
+#' @return Data frame: `id` plus the encoded predictors
+encode_clinical <- function(db, cols) {
+  out <- db["id"]
+  for (cl in intersect(cols, names(db))) {
+    v <- db[[cl]]
+    if (is.numeric(v)) {
+      if (dplyr::n_distinct(v, na.rm = TRUE) > 1) out[[make.names(cl)]] <- as.numeric(v)
+      next
+    }
+    v <- factor(v)
+    for (l in levels(v)[-1]) out[[make.names(paste0(cl, "_", l))]] <- ifelse(is.na(v), NA_real_, as.numeric(v == l))
+  }
+  out
+}
+
+
 #' Choose candidate peptides on the data it is given (the training rows)
 #'
 #' @param data Data frame: `target` + numeric peptide columns
@@ -80,10 +105,13 @@ peptide_screen <- function(data) {
 #'   `padj_max`, `auc_min` (funnel filters), `top_n`, `auc_threshold`
 #' @return Character vector of peptide columns
 select_candidates <- function(data, criteria = list(method = "all")) {
-  peps <- setdiff(names(data), "target")
-  if (is.null(criteria$method) || criteria$method == "all") return(peps)
+  # Clinical predictors are not screened: they always go forward, and RFE or
+  # the model's own importance decides whether they matter
+  forced <- intersect(criteria$forced, names(data))
+  peps <- setdiff(names(data), c("target", forced))
+  if (is.null(criteria$method) || criteria$method == "all") return(c(peps, forced))
 
-  screen <- peptide_screen(data)
+  screen <- peptide_screen(data[, c("target", peps), drop = FALSE])
   ranked <- screen[!is.na(screen$p.adj) & screen$p < 0.05 &
                    screen$p.adj < criteria$padj_max &
                    !is.na(screen$AUC) & screen$AUC >= criteria$auc_min, ]
@@ -94,7 +122,7 @@ select_candidates <- function(data, criteria = list(method = "all")) {
   # Nothing passes the filters on this partition: fall back to the strongest
   # peptides by AUC rather than training on an empty matrix.
   if (length(chosen) < 2) chosen <- utils::head(screen$peptide[order(-screen$AUC)], 10)
-  chosen
+  c(chosen, forced)
 }
 
 
@@ -258,4 +286,25 @@ recommend_validation <- function(class_counts, n_features) {
       "Recommended: hold-out. Training set of %d samples, test set of %d (at least %d per class).",
       sum(train_counts), sum(class_counts - train_counts), min_test))
   }
+}
+
+
+#' Consensus of several models' rankings
+#'
+#' @param vars Named list (one entry per model) of features ranked best first,
+#'   already cut to each model's top N
+#' @param min_models Models a feature must appear in
+#' @return Data frame: peptide (feature), models, which_models, mean_rank;
+#'   most models first, then best mean rank
+consensus_table <- function(vars, min_models = 2) {
+  vars <- Filter(length, vars)
+  feats <- unique(unlist(vars))
+  if (!length(feats)) return(data.frame(peptide = character(), models = integer(), which_models = character(), mean_rank = numeric()))
+  hit <- matrix(vapply(vars, function(v) feats %in% v, logical(length(feats))), nrow = length(feats))
+  rank <- matrix(vapply(vars, function(v) match(feats, v), integer(length(feats))), nrow = length(feats))
+  out <- data.frame(peptide = feats, models = rowSums(hit),
+                    which_models = apply(hit, 1, function(h) paste(names(vars)[h], collapse = ", ")),
+                    mean_rank = round(rowMeans(rank, na.rm = TRUE), 1))
+  out <- out[out$models >= min_models, ]
+  out[order(-out$models, out$mean_rank), ]
 }

@@ -128,6 +128,8 @@ setup_report_server <- function(input, output, session, src) {
   protein_section <- reactive({
     bm <- safe(src$consensus_biomarkers()); if (!length(bm)) return(NULL)
     f <- parse_feature(bm)
+    f <- f[!is.na(f$number), , drop = FALSE]          # clinical predictors have no place on a protein
+    if (!nrow(f)) return(NULL)
     ann <- annotation_tbl()
     if (is.null(ann)) return(f[, c("feature", "isotype", "protein", "number")])
     ann$key <- paste(comparable_name(ann$protein), ann$number)
